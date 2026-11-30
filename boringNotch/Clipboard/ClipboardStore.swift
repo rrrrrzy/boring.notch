@@ -207,12 +207,16 @@ final class ClipboardStore: ObservableObject {
         ClipboardPermissionController.shared.cancelRequests()
     }
     private var readPermissionState: ClipboardPermissionPolicy.State {
-        switch pasteboard.accessBehavior {
-        case .alwaysAllow: return .authorized
-        case .alwaysDeny: return .denied
-        case .ask: return .ask
-        case .default: return legacyReadAllowed ? .authorized : .undetermined
-        @unknown default: return .unavailable
+        if #available(macOS 15.4, *) {
+            switch pasteboard.accessBehavior {
+            case .alwaysAllow: return .authorized
+            case .alwaysDeny: return .denied
+            case .ask: return .ask
+            case .default: return legacyReadAllowed ? .authorized : .undetermined
+            @unknown default: return .unavailable
+            }
+        } else {
+            return legacyReadAllowed ? .authorized : .undetermined
         }
     }
     private func refreshReadPermissionState() {
@@ -231,7 +235,11 @@ final class ClipboardStore: ObservableObject {
             }
             return pasteboard.data(forType: .string) != nil
         }
-        if pasteboard.accessBehavior == .default && didRead { legacyReadAllowed = true }
+        if #available(macOS 15.4, *) {
+            if pasteboard.accessBehavior == .default && didRead { legacyReadAllowed = true }
+        } else {
+            if didRead { legacyReadAllowed = true }
+        }
         refreshReadPermissionState()
         return readPermissionState
     }
@@ -246,10 +254,14 @@ final class ClipboardStore: ObservableObject {
     }
     private func poll() {
         guard enabled, !locked else { return }
-        let access = pasteboard.accessBehavior
-        readDenied = access == .alwaysDeny
-        needsReadAccess = access == .ask || (access == .default && !legacyReadAllowed)
-        guard access == .alwaysAllow || (access == .default && legacyReadAllowed) else { return }
+        if #available(macOS 15.4, *) {
+            let access = pasteboard.accessBehavior
+            readDenied = access == .alwaysDeny
+            needsReadAccess = access == .ask || (access == .default && !legacyReadAllowed)
+            guard access == .alwaysAllow || (access == .default && legacyReadAllowed) else { return }
+        } else {
+            guard legacyReadAllowed else { return }
+        }
         monitorTick += 1
         if monitorTick % 120 == 0 { applyLimits() }
         guard !capturing, pasteboard.changeCount != changeCount else { return }
@@ -257,7 +269,11 @@ final class ClipboardStore: ObservableObject {
     }
     private func capture(allowPrompt: Bool) {
         guard enabled, !locked, !capturing else { return }
-        guard allowPrompt || pasteboard.accessBehavior == .alwaysAllow || (pasteboard.accessBehavior == .default && legacyReadAllowed) else { return }
+        if #available(macOS 15.4, *) {
+            guard allowPrompt || pasteboard.accessBehavior == .alwaysAllow || (pasteboard.accessBehavior == .default && legacyReadAllowed) else { return }
+        } else {
+            guard allowPrompt || legacyReadAllowed else { return }
+        }
         let count = pasteboard.changeCount
         guard count != changeCount else { return }
         changeCount = count
@@ -266,14 +282,25 @@ final class ClipboardStore: ObservableObject {
         let types = Set((pasteboard.types ?? []).map(\.rawValue))
         guard !ClipboardPrivacy.shouldIgnore(types: types, sourceBundleID: source?.bundleIdentifier, extraApps: extraApps) else { return }
         guard let boardItems = pasteboard.pasteboardItems else {
-            needsReadAccess = pasteboard.accessBehavior != .alwaysAllow
+            if #available(macOS 15.4, *) {
+                needsReadAccess = pasteboard.accessBehavior != .alwaysAllow
+            } else {
+                needsReadAccess = !legacyReadAllowed
+            }
             return
         }
-        readDenied = pasteboard.accessBehavior == .alwaysDeny
+        if #available(macOS 15.4, *) {
+            readDenied = pasteboard.accessBehavior == .alwaysDeny
+        }
         // Older systems may expose the API before enforcing pasteboard privacy. A successful
         // explicit user read in `.default` permits monitoring until the system reports ask/deny.
-        if allowPrompt && pasteboard.accessBehavior == .default { legacyReadAllowed = true }
-        needsReadAccess = pasteboard.accessBehavior == .ask || (pasteboard.accessBehavior == .default && !legacyReadAllowed)
+        if #available(macOS 15.4, *) {
+            if allowPrompt && pasteboard.accessBehavior == .default { legacyReadAllowed = true }
+            needsReadAccess = pasteboard.accessBehavior == .ask || (pasteboard.accessBehavior == .default && !legacyReadAllowed)
+        } else {
+            if allowPrompt { legacyReadAllowed = true }
+            needsReadAccess = !legacyReadAllowed
+        }
         guard !readDenied, boardItems.count <= 64 else { return }
         var items: [ClipboardPayloadItem] = []
         var searchable = ""
